@@ -1,85 +1,99 @@
-import { App, Editor, MarkdownView, Modal, Notice, Plugin, PluginSettingTab, Setting } from 'obsidian';
-
-// Remember to rename these classes and interfaces!
-
-interface MyPluginSettings {
-	mySetting: string;
-}
-
-const DEFAULT_SETTINGS: MyPluginSettings = {
-	mySetting: 'default'
-}
+import { Plugin, Notice } from 'obsidian';
+import { AIAgentSettings, DEFAULT_SETTINGS } from './types';
+import { AIAgentSettingTab } from './settings';
+import { GeminiClient } from './gemini-client';
+import { ChatService } from './chat-service';
+import { ChatModal } from './chat-modal';
 
 export default class MyPlugin extends Plugin {
-	settings: MyPluginSettings;
+	settings: AIAgentSettings;
+	geminiClient: GeminiClient;
+	chatService: ChatService;
 
 	async onload() {
+		console.log('Loading AI Chat Plugin');
+
+		// Load settings
 		await this.loadSettings();
 
-		// This creates an icon in the left ribbon.
-		const ribbonIconEl = this.addRibbonIcon('dice', 'Sample Plugin', (_evt: MouseEvent) => {
-			// Called when the user clicks the icon.
-			new Notice('This is a notice!');
+		// Initialize Gemini client (even without API key for now)
+		try {
+			this.geminiClient = new GeminiClient({
+				apiKey: this.settings.geminiApiKey || 'dummy-key-will-be-replaced',
+				model: this.settings.geminiModel
+			});
+		} catch (error) {
+			console.error('Failed to initialize Gemini client:', error);
+			this.geminiClient = null as any;
+		}
+
+		// Initialize chat service
+		if (this.geminiClient) {
+			this.chatService = new ChatService(this.geminiClient);
+		}
+
+		// Add ribbon icon
+		this.addRibbonIcon('sparkles', 'Open AI Chat', () => {
+			this.openChatModal();
 		});
-		// Perform additional things with the ribbon
-		ribbonIconEl.addClass('my-plugin-ribbon-class');
 
-		// This adds a status bar item to the bottom of the app. Does not work on mobile apps.
-		const statusBarItemEl = this.addStatusBarItem();
-		statusBarItemEl.setText('Status Bar Text');
-
-		// This adds a simple command that can be triggered anywhere
+		// Add command to open chat
 		this.addCommand({
-			id: 'open-sample-modal-simple',
-			name: 'Open sample modal (simple)',
+			id: 'open-ai-chat',
+			name: 'Open AI Chat',
 			callback: () => {
-				new SampleModal(this.app).open();
+				this.openChatModal();
 			}
 		});
-		// This adds an editor command that can perform some operation on the current editor instance
-		this.addCommand({
-			id: 'sample-editor-command',
-			name: 'Sample editor command',
-			editorCallback: (editor: Editor, _view: MarkdownView) => {
-				console.log(editor.getSelection());
-				editor.replaceSelection('Sample Editor Command');
-			}
-		});
-		// This adds a complex command that can check whether the current state of the app allows execution of the command
-		this.addCommand({
-			id: 'open-sample-modal-complex',
-			name: 'Open sample modal (complex)',
-			checkCallback: (checking: boolean) => {
-				// Conditions to check
-				const markdownView = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (markdownView) {
-					// If checking is true, we're simply "checking" if the command can be run.
-					// If checking is false, then we want to actually perform the operation.
-					if (!checking) {
-						new SampleModal(this.app).open();
-					}
 
-					// This command will only show up in Command Palette when the check function returns true
-					return true;
+		// Add command to clear conversation
+		this.addCommand({
+			id: 'clear-ai-chat',
+			name: 'Clear Chat History',
+			callback: () => {
+				if (this.chatService) {
+					this.chatService.clearConversation();
+					new Notice('Chat history cleared');
 				}
 			}
 		});
 
-		// This adds a settings tab so the user can configure various aspects of the plugin
-		this.addSettingTab(new SampleSettingTab(this.app, this));
+		// Add settings tab
+		this.addSettingTab(new AIAgentSettingTab(this.app, this));
 
-		// If the plugin hooks up any global DOM events (on parts of the app that doesn't belong to this plugin)
-		// Using this function will automatically remove the event listener when this plugin is disabled.
-		this.registerDomEvent(document, 'click', (evt: MouseEvent) => {
-			console.log('click', evt);
-		});
-
-		// When registering intervals, this function will automatically clear the interval when the plugin is disabled.
-		this.registerInterval(window.setInterval(() => console.log('setInterval'), 5 * 60 * 1000));
+		// Show welcome notice if API key is not set
+		if (!this.settings.geminiApiKey) {
+			new Notice('Welcome to AI Chat! Please configure your Gemini API key in settings to get started.');
+		}
 	}
 
 	onunload() {
+		console.log('Unloading AI Chat Plugin');
+	}
 
+	openChatModal() {
+		// Check if API key is configured
+		if (!this.settings.geminiApiKey) {
+			new Notice('Please configure your Gemini API key in settings first');
+			return;
+		}
+
+		// Ensure services are initialized
+		if (!this.geminiClient || !this.chatService) {
+			this.geminiClient = new GeminiClient({
+				apiKey: this.settings.geminiApiKey,
+				model: this.settings.geminiModel
+			});
+			this.chatService = new ChatService(this.geminiClient);
+		}
+
+		// Open chat modal
+		new ChatModal(
+			this.app,
+			this.chatService,
+			this.settings.temperature,
+			this.settings.maxTokens
+		).open();
 	}
 
 	async loadSettings() {
@@ -88,47 +102,5 @@ export default class MyPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
-	}
-}
-
-class SampleModal extends Modal {
-	constructor(app: App) {
-		super(app);
-	}
-
-	onOpen() {
-		const {contentEl} = this;
-		contentEl.setText('Woah!');
-	}
-
-	onClose() {
-		const {contentEl} = this;
-		contentEl.empty();
-	}
-}
-
-class SampleSettingTab extends PluginSettingTab {
-	plugin: MyPlugin;
-
-	constructor(app: App, plugin: MyPlugin) {
-		super(app, plugin);
-		this.plugin = plugin;
-	}
-
-	display(): void {
-		const {containerEl} = this;
-
-		containerEl.empty();
-
-		new Setting(containerEl)
-			.setName('Setting #1')
-			.setDesc('It\'s a secret')
-			.addText(text => text
-				.setPlaceholder('Enter your secret')
-				.setValue(this.plugin.settings.mySetting)
-				.onChange(async (value) => {
-					this.plugin.settings.mySetting = value;
-					await this.plugin.saveSettings();
-				}));
 	}
 }
